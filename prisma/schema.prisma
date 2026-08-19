@@ -1,8 +1,11 @@
-// Prisma schema — Postgres.
+// Prisma schema — PostgreSQL.
 //
-// Models mirror api-contract.md §1 (tables, indexes and onDelete behaviour) and
-// land in the schema phase; this file currently holds only the generator and
-// datasource so `npx prisma generate` works against the scaffold.
+// Implements api-contract.md §1 exactly: table set, foreign keys, ON DELETE
+// behaviour and the indexes listed in the "Indexes" note.
+//
+// Conventions: models are PascalCase and fields camelCase (matching the rest of
+// the codebase); `@@map`/`@map` pin the physical names to the snake_case ones
+// the contract specifies, so the raw SQL in §7 keeps working verbatim.
 
 generator client {
   provider = "prisma-client-js"
@@ -16,4 +19,360 @@ datasource db {
   // connection pooler. On Neon/Supabase these are two different hostnames;
   // on a plain local Postgres both values are simply the same URL.
   directUrl = env("DIRECT_URL")
+}
+
+// ---------------------------------------------------------------------------
+// Enums — api-contract.md §5 (job type/status), §7 (worker status), §9 (retry
+// strategy) and §1 (log level, execution status, project role).
+// ---------------------------------------------------------------------------
+
+enum JobType {
+  immediate
+  delayed
+  scheduled
+  recurring
+  batch
+}
+
+enum JobStatus {
+  queued
+  scheduled
+  claimed
+  running
+  completed
+  failed
+  retrying
+  dead_letter
+  cancelled
+}
+
+enum WorkerStatus {
+  idle
+  busy
+  offline
+}
+
+enum RetryStrategy {
+  fixed
+  linear
+  exponential
+}
+
+enum LogLevel {
+  info
+  warn
+  error
+}
+
+enum ExecutionStatus {
+  running
+  completed
+  failed
+}
+
+enum ProjectRole {
+  owner
+  admin
+  member
+}
+
+// ---------------------------------------------------------------------------
+// Tenancy: organizations, users, memberships, projects
+// ---------------------------------------------------------------------------
+
+model Organization {
+  id        String   @id @default(uuid()) @db.Uuid
+  name      String
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  members OrganizationMember[]
+  /// ON DELETE RESTRICT: deleting an org that still owns projects must be a
+  /// deliberate, blocked action (§1, Cascading).
+  projects Project[]
+
+  @@map("organizations")
+}
+
+model User {
+  id           String   @id @default(uuid()) @db.Uuid
+  name         String
+  email        String   @unique
+  passwordHash String   @map("password_hash")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  organizationMemberships OrganizationMember[]
+  projectMemberships      ProjectMember[]
+
+  @@map("users")
+}
+
+model OrganizationMember {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  userId         String   @map("user_id") @db.Uuid
+  role           String
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, userId])
+  @@map("organization_members")
+}
+
+model Project {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  name           String
+  description    String?
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  organization Organization    @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  members      ProjectMember[]
+  queues       Queue[]
+
+  @@map("projects")
+}
+
+model ProjectMember {
+  id        String      @id @default(uuid()) @db.Uuid
+  projectId String      @map("project_id") @db.Uuid
+  userId    String      @map("user_id") @db.Uuid
+  role      ProjectRole
+  createdAt DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, userId])
+  @@map("project_members")
+}
+
+// ---------------------------------------------------------------------------
+// Queues and their retry configuration
+// ---------------------------------------------------------------------------
+
+model Queue {
+  id               String   @id @default(uuid()) @db.Uuid
+  projectId        String   @map("project_id") @db.Uuid
+  name             String
+  priority         Int      @default(0)
+  concurrencyLimit Int      @default(1) @map("concurrency_limit")
+  isPaused         Boolean  @default(false) @map("is_paused")
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  project           Project           @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  retryPolicy       RetryPolicy?
+  batches           Batch[]
+  scheduledJobs     ScheduledJob[]
+  jobs              Job[]
+  workerQueues      WorkerQueue[]
+  deadLetterEntries DeadLetterQueue[]
+
+  @@map("queues")
+}
+
+/// One-to-one with Queue: split out of `queues` so retry configuration is not a
+/// repeating group and can evolve independently (§1, Normalization).
+model RetryPolicy {
+  id          String        @id @default(uuid()) @db.Uuid
+  queueId     String        @unique @map("queue_id") @db.Uuid
+  strategy    RetryStrategy
+  maxRetries  Int           @map("max_retries")
+  baseDelayMs Int           @map("base_delay_ms")
+  maxDelayMs  Int           @map("max_delay_ms")
+  createdAt   DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  queue Queue @relation(fields: [queueId], references: [id], onDelete: Cascade)
+
+  @@map("retry_policies")
+}
+
+model Batch {
+  id        String   @id @default(uuid()) @db.Uuid
+  queueId   String   @map("queue_id") @db.Uuid
+  name      String
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  queue Queue @relation(fields: [queueId], references: [id], onDelete: Cascade)
+  jobs  Job[]
+
+  @@map("batches")
+}
+
+/// Recurring/cron TEMPLATES. Each firing inserts a `jobs` row referencing this
+/// row, so a definition is never conflated with its run instances (§1).
+model ScheduledJob {
+  id              String    @id @default(uuid()) @db.Uuid
+  queueId         String    @map("queue_id") @db.Uuid
+  cronExpression  String    @map("cron_expression")
+  timezone        String    @default("UTC")
+  payloadTemplate Json      @map("payload_template")
+  isActive        Boolean   @default(true) @map("is_active")
+  nextRunAt       DateTime? @map("next_run_at") @db.Timestamptz(6)
+  lastRunAt       DateTime? @map("last_run_at") @db.Timestamptz(6)
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  queue Queue @relation(fields: [queueId], references: [id], onDelete: Cascade)
+  jobs  Job[]
+
+  /// Scheduler sweep: which templates are due?
+  @@index([nextRunAt])
+  @@map("scheduled_jobs")
+}
+
+// ---------------------------------------------------------------------------
+// Jobs and their execution history
+// ---------------------------------------------------------------------------
+
+model Job {
+  id              String    @id @default(uuid()) @db.Uuid
+  queueId         String    @map("queue_id") @db.Uuid
+  scheduledJobId  String?   @map("scheduled_job_id") @db.Uuid
+  batchId         String?   @map("batch_id") @db.Uuid
+  type            JobType
+  status          JobStatus @default(queued)
+  payload         Json
+  priority        Int       @default(0)
+  runAt           DateTime  @default(now()) @map("run_at") @db.Timestamptz(6)
+  attempts        Int       @default(0)
+  maxRetries      Int       @map("max_retries")
+  currentWorkerId String?   @map("current_worker_id") @db.Uuid
+  claimedAt       DateTime? @map("claimed_at") @db.Timestamptz(6)
+  startedAt       DateTime? @map("started_at") @db.Timestamptz(6)
+  completedAt     DateTime? @map("completed_at") @db.Timestamptz(6)
+  result          Json?
+  lastError       String?   @map("last_error") @db.Text
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  queue Queue @relation(fields: [queueId], references: [id], onDelete: Cascade)
+  /// SET NULL rather than Cascade: deleting a recurring template must not erase
+  /// the instances it already produced.
+  scheduledJob  ScheduledJob? @relation(fields: [scheduledJobId], references: [id], onDelete: SetNull)
+  batch         Batch?        @relation(fields: [batchId], references: [id], onDelete: SetNull)
+  /// §1, Cascading: deleting a worker must not delete job history.
+  currentWorker Worker?       @relation("JobCurrentWorker", fields: [currentWorkerId], references: [id], onDelete: SetNull)
+
+  /// Back-reference for `workers.current_job_id`; not a second FK on this table.
+  workersHoldingJob Worker[]          @relation("WorkerCurrentJob")
+  executions        JobExecution[]
+  logs              JobLog[]
+  deadLetterEntries DeadLetterQueue[]
+
+  /// Claim query (§7): queue + status + due time.
+  @@index([queueId, status, runAt])
+  /// Scheduler sweep across all queues.
+  @@index([status, runAt])
+  @@map("jobs")
+}
+
+/// One row per attempt.
+model JobExecution {
+  id            String          @id @default(uuid()) @db.Uuid
+  jobId         String          @map("job_id") @db.Uuid
+  workerId      String?         @map("worker_id") @db.Uuid
+  attemptNumber Int             @map("attempt_number")
+  status        ExecutionStatus
+  startedAt     DateTime        @default(now()) @map("started_at") @db.Timestamptz(6)
+  finishedAt    DateTime?       @map("finished_at") @db.Timestamptz(6)
+  durationMs    Int?            @map("duration_ms")
+  error         String?         @db.Text
+  result        Json?
+
+  job Job @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  /// Nullable + SET NULL so pruning a worker row preserves execution history (§1).
+  worker Worker?  @relation(fields: [workerId], references: [id], onDelete: SetNull)
+  logs   JobLog[]
+
+  @@index([jobId])
+  @@map("job_executions")
+}
+
+model JobLog {
+  id          String   @id @default(uuid()) @db.Uuid
+  jobId       String   @map("job_id") @db.Uuid
+  executionId String?  @map("execution_id") @db.Uuid
+  level       LogLevel
+  message     String   @db.Text
+  timestamp   DateTime @default(now()) @db.Timestamptz(6)
+
+  job       Job           @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  execution JobExecution? @relation(fields: [executionId], references: [id], onDelete: SetNull)
+
+  @@index([jobId])
+  @@map("job_logs")
+}
+
+// ---------------------------------------------------------------------------
+// Workers
+// ---------------------------------------------------------------------------
+
+model Worker {
+  id           String       @id @default(uuid()) @db.Uuid
+  hostname     String
+  pid          Int
+  status       WorkerStatus @default(idle)
+  currentJobId String?      @map("current_job_id") @db.Uuid
+  startedAt    DateTime     @default(now()) @map("started_at") @db.Timestamptz(6)
+  /// Denormalized cache of the latest heartbeat, so the dashboard 5s polling
+  /// never has to aggregate `worker_heartbeats` (§1, deliberate trade-off).
+  lastHeartbeatAt DateTime @default(now()) @map("last_heartbeat_at") @db.Timestamptz(6)
+
+  currentJob   Job?              @relation("WorkerCurrentJob", fields: [currentJobId], references: [id], onDelete: SetNull)
+  claimedJobs  Job[]             @relation("JobCurrentWorker")
+  executions   JobExecution[]
+  workerQueues WorkerQueue[]
+  heartbeats   WorkerHeartbeat[]
+
+  /// Offline-sweep job: which workers stopped reporting?
+  @@index([lastHeartbeatAt])
+  @@map("workers")
+}
+
+model WorkerQueue {
+  id        String   @id @default(uuid()) @db.Uuid
+  workerId  String   @map("worker_id") @db.Uuid
+  queueId   String   @map("queue_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  worker Worker @relation(fields: [workerId], references: [id], onDelete: Cascade)
+  queue  Queue  @relation(fields: [queueId], references: [id], onDelete: Cascade)
+
+  @@unique([workerId, queueId])
+  @@map("worker_queues")
+}
+
+/// Append-only heartbeat log, kept alongside `workers.last_heartbeat_at` (§1).
+model WorkerHeartbeat {
+  id        String   @id @default(uuid()) @db.Uuid
+  workerId  String   @map("worker_id") @db.Uuid
+  timestamp DateTime @default(now()) @db.Timestamptz(6)
+  cpuLoad   Float?   @map("cpu_load")
+  memoryMb  Int?     @map("memory_mb")
+
+  worker Worker @relation(fields: [workerId], references: [id], onDelete: Cascade)
+
+  @@map("worker_heartbeats")
+}
+
+// ---------------------------------------------------------------------------
+// Dead letter queue (§8)
+// ---------------------------------------------------------------------------
+
+model DeadLetterQueue {
+  id           String   @id @default(uuid()) @db.Uuid
+  jobId        String   @map("job_id") @db.Uuid
+  queueId      String   @map("queue_id") @db.Uuid
+  reason       String
+  attemptsMade Int      @map("attempts_made")
+  lastError    String?  @map("last_error") @db.Text
+  failedAt     DateTime @default(now()) @map("failed_at") @db.Timestamptz(6)
+
+  job   Job   @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  queue Queue @relation(fields: [queueId], references: [id], onDelete: Cascade)
+
+  @@map("dead_letter_queue")
 }

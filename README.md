@@ -4,8 +4,9 @@ Express + Prisma + PostgreSQL backend for the distributed job scheduling platfor
 [`api-contract.md`](./api-contract.md) is the single source of truth for the schema, routes and
 response envelopes; this service implements it exactly.
 
-**Status:** scaffolding phase. Configuration, logging, the error/response contract and the
-worker/scheduler process shells are in place. No business routes or Prisma models yet.
+**Status:** schema phase. Configuration, logging, the error/response contract, the
+worker/scheduler process shells and the full §1 database schema (migrated) are in place.
+No business routes yet.
 
 ---
 
@@ -119,7 +120,7 @@ message). Console output is pretty in development, JSON in production; files lan
 
 ## Next phases
 
-1. Prisma models mirroring api-contract.md §1 (indexes, `onDelete` behaviour), then the first migration.
+1. ~~Prisma models mirroring api-contract.md §1, then the first migration.~~ Done — `20260819174553_init`.
 2. Auth (§2) — register/login/me, JWT middleware, RBAC via `project_members`.
 3. Projects, queues, jobs, executions, logs, workers, DLQ (§3–§8).
 4. Worker claim loop (§7) and retry/DLQ policy (§9); scheduler sweep (§12).
