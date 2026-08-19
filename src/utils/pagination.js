@@ -80,13 +80,15 @@ function parseSort(rawSort, allowedFields, fallback = { createdAt: 'desc' }) {
 }
 
 /**
- * Builds the `meta` block that accompanies a paginated list response.
+ * Builds the `meta` block that accompanies a paginated list response
+ * (api-contract.md §0), for use as `success(data, buildMeta(total, page, limit))`.
  *
- * @param {{page: number, limit: number}} pagination - Result of {@link parsePagination}.
  * @param {number} total - Total number of matching records.
+ * @param {number} page - Current page number, from {@link parsePagination}.
+ * @param {number} limit - Page size, from {@link parsePagination}.
  * @returns {{page: number, limit: number, total: number, totalPages: number}} Meta block.
  */
-function buildMeta({ page, limit }, total) {
+function buildMeta(total, page, limit) {
   return {
     page,
     limit,

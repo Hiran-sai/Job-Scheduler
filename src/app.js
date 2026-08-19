@@ -1,25 +1,24 @@
 'use strict';
 
 /**
- * Express application wiring.
+ * Express application wiring: middleware registration and route mounting only —
+ * no business logic, no `listen()`. Keeping the listener in `src/server.js`
+ * lets tests mount this app with supertest without binding a port.
  *
- * Kept free of `listen()` so tests can mount the app with supertest without
- * binding a port — `src/server.js` owns the process lifecycle.
- *
- * Feature routers are registered in `src/routes/` and mounted here as they land;
- * this phase only sets up the shared middleware chain, the health endpoint and
- * the error handling described in api-contract.md §0.
+ * Order matters: CORS and body parsing, then request logging, then the rate
+ * limit, then routes, and finally the 404 and the central error handler, which
+ * must be registered last for Express to route errors into it.
  */
 
 const express = require('express');
 const cors = require('cors');
-const rateLimit = require('express-rate-limit');
 
 const env = require('./config/env');
-const requestLogger = require('./middlewares/requestLogger');
-const notFound = require('./middlewares/notFound');
-const errorHandler = require('./middlewares/errorHandler');
-const { success, error } = require('./utils/apiResponse');
+const requestLogger = require('./middlewares/requestLogger.middleware');
+const { apiLimiter } = require('./middlewares/rateLimiter.middleware');
+const notFound = require('./middlewares/notFound.middleware');
+const errorHandler = require('./middlewares/errorHandler.middleware');
+const { success } = require('./utils/apiResponse');
 
 const app = express();
 
@@ -31,21 +30,9 @@ app.use(express.json({ limit: '1mb' }));
 app.use(express.urlencoded({ extended: true }));
 app.use(requestLogger);
 
-/** Global limiter; answers with the contract's RATE_LIMITED envelope. */
-const apiLimiter = rateLimit({
-  windowMs: env.rateLimit.windowMs,
-  max: env.rateLimit.max,
-  standardHeaders: true,
-  legacyHeaders: false,
-  skip: () => env.isTest,
-  handler: (_req, res) => {
-    res.status(429).json(error('RATE_LIMITED', 'Too many requests, please retry later.'));
-  }
-});
-
 app.use('/api', apiLimiter);
 
-/** Liveness probe — also the smoke test for the scaffold. */
+/** Liveness probe. */
 app.get('/api/health', (_req, res) => {
   res.json(
     success({

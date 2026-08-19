@@ -61,7 +61,8 @@ src/
   config/        env.js (validated config), logger.js (winston), db.js (Prisma singleton)
   controllers/   HTTP handlers — thin, delegate to services
   routes/        Express routers, mounted in app.js
-  middlewares/   auth, RBAC, validation; errorHandler.js + notFound.js + requestLogger.js
+  middlewares/   *.middleware.js — auth (JWT), validate (express-validator),
+                 rateLimiter (authLimiter + apiLimiter), errorHandler, notFound, requestLogger
   services/      business logic and Prisma access
   validators/    express-validator chains per route
   utils/         apiResponse.js, ApiError.js, asyncHandler.js, pagination.js
@@ -101,7 +102,11 @@ that is not an `ApiError` becomes a 500 `INTERNAL_ERROR`, with the underlying me
 the client in production.
 
 **Pagination** — `parsePagination(req.query)` → `{ page, limit, skip, take }`, `parseSort` for
-`?sort=-createdAt`, `buildMeta(pagination, total)` for the `meta` block.
+`?sort=-createdAt`, `buildMeta(total, page, limit)` for the `meta` block.
+
+**Auth** — `authenticate` verifies the bearer token and sets `req.user = { id, email }` from the
+`{ sub, email }` payload. Mount `authLimiter` on `/api/auth/register` and `/api/auth/login` only;
+the lenient `apiLimiter` already covers everything under `/api`.
 
 **Logging** — `logger.info('message', { key: value })`. Metadata is structured; never interpolate
 values into the message string, and never use `message` as a metadata key (it shadows the log
@@ -121,6 +126,6 @@ message). Console output is pretty in development, JSON in production; files lan
 ## Next phases
 
 1. ~~Prisma models mirroring api-contract.md §1, then the first migration.~~ Done — `20260819174553_init`.
-2. Auth (§2) — register/login/me, JWT middleware, RBAC via `project_members`.
+2. Auth (§2) — register/login/me controllers, validators and routes (JWT middleware is done).
 3. Projects, queues, jobs, executions, logs, workers, DLQ (§3–§8).
 4. Worker claim loop (§7) and retry/DLQ policy (§9); scheduler sweep (§12).
