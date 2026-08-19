@@ -112,6 +112,27 @@ async function getProjectWithAccess(userId, projectId) {
 }
 
 /**
+ * Authorization check for anything that writes inside a project (queues, and
+ * later jobs): the requesting user must have a `project_members` row. Being a
+ * member of the owning organization grants reads, never writes.
+ *
+ * @param {string} userId - The requesting user.
+ * @param {string} projectId - Project being written to.
+ * @returns {Promise<string>} The user's project role.
+ * @throws {ApiError} 404 when the project is invisible, 403 when the user can
+ *   see it through the organization but is not a member of the project itself.
+ */
+async function assertProjectMembership(userId, projectId) {
+  const { role } = await getProjectWithAccess(userId, projectId);
+
+  if (!role) {
+    throw ApiError.forbidden('You must be a member of this project');
+  }
+
+  return role;
+}
+
+/**
  * Reads a single project.
  *
  * @param {string} userId - The requesting user.
@@ -167,6 +188,8 @@ module.exports = {
   getProjectById,
   updateProject,
   deleteProject,
+  getProjectWithAccess,
+  assertProjectMembership,
   PROJECT_ROLES,
   PROJECT_SELECT
 };

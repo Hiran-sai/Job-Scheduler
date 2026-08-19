@@ -1,0 +1,29 @@
+'use strict';
+
+/**
+ * Queue routes addressed by queue id — api-contract.md §4.
+ * Mounted at `/api/queues`. The project-scoped create/list pair lives in
+ * `project.routes.js`, where its path belongs.
+ */
+
+const express = require('express');
+
+const queueController = require('../controllers/queue.controller');
+const { updateQueueValidator, queueIdParamValidator } = require('../validators/queue.validator');
+const validate = require('../middlewares/validate.middleware');
+const authenticate = require('../middlewares/auth.middleware');
+
+const router = express.Router();
+
+router.use(authenticate);
+
+router.get('/:id', queueIdParamValidator, validate, queueController.getById);
+router.patch('/:id', updateQueueValidator, validate, queueController.update);
+router.delete('/:id', queueIdParamValidator, validate, queueController.remove);
+
+router.post('/:id/pause', queueIdParamValidator, validate, queueController.pause);
+router.post('/:id/resume', queueIdParamValidator, validate, queueController.resume);
+
+router.get('/:id/stats', queueIdParamValidator, validate, queueController.stats);
+
+module.exports = router;

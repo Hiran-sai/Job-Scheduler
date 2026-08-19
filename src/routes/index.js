@@ -29,7 +29,8 @@ router.get('/health', (_req, res) => {
 router.use('/auth', require('./auth.routes'));
 router.use('/organizations', require('./organization.routes'));
 router.use('/projects', require('./project.routes'));
+router.use('/queues', require('./queue.routes'));
 
-// Queues, jobs, workers and DLQ routers mount here in later phases.
+// Jobs, workers and DLQ routers mount here in later phases.
 
 module.exports = router;

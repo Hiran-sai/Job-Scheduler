@@ -4,9 +4,9 @@ Express + Prisma + PostgreSQL backend for the distributed job scheduling platfor
 [`api-contract.md`](./api-contract.md) is the single source of truth for the schema, routes and
 response envelopes; this service implements it exactly.
 
-**Status:** auth + tenancy phase. Configuration, logging, the error/response contract, the
-§1 database schema (migrated), and the auth/organization/project modules (§2–§3) are in place.
-Queues, jobs, workers and the DLQ are next.
+**Status:** queues phase. Configuration, logging, the error/response contract, the §1 database
+schema (migrated), and the auth/organization/project/queue modules (§2–§4) are in place.
+Jobs, workers and the DLQ are next.
 
 ---
 
@@ -127,7 +127,7 @@ message). Console output is pretty in development, JSON in production; files lan
 
 1. ~~Prisma models mirroring api-contract.md §1, then the first migration.~~ Done — `20260819174553_init`.
 2. ~~Auth (§2) and organizations/projects (§3).~~ Done.
-3. Queues (§4), jobs (§5), executions and logs (§6), workers (§7), DLQ (§8).
+3. ~~Queues (§4).~~ Done. Next: jobs (§5), executions and logs (§6), workers (§7), DLQ (§8).
 4. Worker claim loop (§7) and retry/DLQ policy (§9); scheduler sweep (§12).
 
 ### Access rules (chosen where the contract is silent)
@@ -138,5 +138,7 @@ message). Console output is pretty in development, JSON in production; files lan
 | Read one project | project membership, or membership of its organization |
 | Update a project | project role `owner` or `admin` |
 | Delete a project | project role `owner` (deletion cascades queues and jobs) |
+| Read a queue or its stats | same as reading its project |
+| Create/modify/delete a queue | a `project_members` row for that project — organization membership is not enough |
 
 An organization or project the caller cannot see answers 404, not 403, so ids cannot be probed.
