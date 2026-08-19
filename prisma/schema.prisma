@@ -1,0 +1,19 @@
+// Prisma schema — Postgres.
+//
+// Models mirror api-contract.md §1 (tables, indexes and onDelete behaviour) and
+// land in the schema phase; this file currently holds only the generator and
+// datasource so `npx prisma generate` works against the scaffold.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  // Pooled connection used by the API and worker at runtime.
+  url       = env("DATABASE_URL")
+  // Direct (unpooled) connection: `prisma migrate` cannot run through a
+  // connection pooler. On Neon/Supabase these are two different hostnames;
+  // on a plain local Postgres both values are simply the same URL.
+  directUrl = env("DIRECT_URL")
+}
