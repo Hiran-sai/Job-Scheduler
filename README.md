@@ -4,9 +4,9 @@ Express + Prisma + PostgreSQL backend for the distributed job scheduling platfor
 [`api-contract.md`](./api-contract.md) is the single source of truth for the schema, routes and
 response envelopes; this service implements it exactly.
 
-**Status:** jobs phase. Configuration, logging, the error/response contract, the §1 database
-schema (migrated), and the auth/organization/project/queue/job modules (§2–§5) are in place.
-Workers, executions/logs and the DLQ are next.
+**Status:** worker phase. The API (§2–§5), the §1 database schema, and the worker and scheduler
+processes (§7, §9, §12) all work end to end. Read-only endpoints for executions/logs (§6),
+workers (§7) and the DLQ (§8) are what remain.
 
 ---
 
@@ -47,8 +47,8 @@ retries three times before giving up rather than crashing the boot.
 |---|---|
 | `npm run dev` | API with nodemon reload |
 | `npm start` | API, production mode |
-| `npm run worker` | Worker process — claims and executes jobs |
-| `npm run scheduler` | Scheduler process — materializes recurring templates into jobs |
+| `npm run worker` | Worker process — claims and executes jobs. Run as many as you like |
+| `npm run scheduler` | Scheduler process — fires recurring templates. Run exactly ONE |
 | `npm test` | Jest + supertest |
 | `npm run prisma:generate` | Regenerate the Prisma client |
 | `npm run prisma:migrate` | Create/apply a dev migration |
@@ -128,7 +128,40 @@ message). Console output is pretty in development, JSON in production; files lan
 1. ~~Prisma models mirroring api-contract.md §1, then the first migration.~~ Done — `20260819174553_init`.
 2. ~~Auth (§2) and organizations/projects (§3).~~ Done.
 3. ~~Queues (§4) and jobs (§5).~~ Done. Next: executions and logs (§6), workers (§7), DLQ (§8).
-4. Worker claim loop (§7) and retry/DLQ policy (§9); scheduler sweep (§12).
+4. ~~Worker claim loop (§7), retry/DLQ policy (§9), scheduler sweep (§12).~~ Done.
+
+## Running the system
+
+Three separate processes, all against the same database:
+
+```bash
+npm run dev        # API on PORT
+npm run worker     # one or more; each claims independently
+npm run scheduler  # exactly one
+```
+
+**Why the scheduler is its own process:** workers are meant to scale horizontally, but a recurring
+template must fire once per slot. Folding the sweep into `worker.js` would fire every template once
+per running worker. `SCHEDULER_ENABLED=false` disables it entirely.
+
+The scheduler does two things every 30s: fires `scheduled_jobs` whose `next_run_at` has passed
+(inserting a `jobs` row, advancing `next_run_at` via cron-parser, stamping `last_run_at`), and
+promotes one-off `scheduled` jobs whose `run_at` has arrived to `queued` — without that second
+sweep they would never run, because the §7 claim query only reads `queued` and `retrying`.
+
+**Worker behaviour**
+
+- Polls every `WORKER_POLL_INTERVAL_MS` (2s). Ticks never overlap: a slow tick skips the next
+  interval rather than running two claims at once.
+- Claims with the §7 `FOR UPDATE SKIP LOCKED` statement through `$queryRaw`, verbatim. Two workers
+  polling simultaneously can never take the same row.
+- Respects `is_paused` and each queue's `concurrency_limit` (counted across all workers), plus its
+  own `WORKER_CONCURRENCY` ceiling.
+- `WORKER_QUEUE_IDS` (comma-separated) restricts a worker to specific queues; empty means all.
+- Heartbeats every 5s: updates `workers.last_heartbeat_at` and appends to `worker_heartbeats`.
+- On SIGINT/SIGTERM: stops claiming, waits up to `WORKER_SHUTDOWN_TIMEOUT_MS` (10s) for in-flight
+  jobs, releases anything unfinished back to `queued`, then marks itself `offline`.
+- Every log line is tagged `[worker:<short id>]` so concurrent workers stay legible.
 
 ### Access rules (chosen where the contract is silent)
 

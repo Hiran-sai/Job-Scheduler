@@ -80,6 +80,22 @@ function parseBoolVar(rawValue, fallback) {
 }
 
 /**
+ * Parses a comma-separated variable into a trimmed list.
+ *
+ * @param {string|undefined} rawValue - Raw string value from the environment.
+ * @returns {string[]} The parsed entries, empty when the variable is unset.
+ */
+function parseListVar(rawValue) {
+  if (rawValue === undefined || String(rawValue).trim() === '') {
+    return [];
+  }
+  return String(rawValue)
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+}
+
+/**
  * Builds the frozen, typed config object used across the app.
  *
  * @param {NodeJS.ProcessEnv} [source=process.env] - Raw environment to read.
@@ -124,12 +140,15 @@ function loadEnv(source = process.env) {
 
     worker: Object.freeze({
       pollIntervalMs: parseIntVar('WORKER_POLL_INTERVAL_MS', source.WORKER_POLL_INTERVAL_MS, 2_000),
-      heartbeatIntervalMs: parseIntVar('WORKER_HEARTBEAT_INTERVAL_MS', source.WORKER_HEARTBEAT_INTERVAL_MS, 10_000),
-      concurrency: parseIntVar('WORKER_CONCURRENCY', source.WORKER_CONCURRENCY, 5)
+      heartbeatIntervalMs: parseIntVar('WORKER_HEARTBEAT_INTERVAL_MS', source.WORKER_HEARTBEAT_INTERVAL_MS, 5_000),
+      concurrency: parseIntVar('WORKER_CONCURRENCY', source.WORKER_CONCURRENCY, 5),
+      shutdownTimeoutMs: parseIntVar('WORKER_SHUTDOWN_TIMEOUT_MS', source.WORKER_SHUTDOWN_TIMEOUT_MS, 10_000),
+      // Empty list means "listen to every queue in the database".
+      queueIds: parseListVar(source.WORKER_QUEUE_IDS)
     }),
 
     scheduler: Object.freeze({
-      sweepIntervalMs: parseIntVar('SCHEDULER_SWEEP_INTERVAL_MS', source.SCHEDULER_SWEEP_INTERVAL_MS, 5_000),
+      sweepIntervalMs: parseIntVar('SCHEDULER_SWEEP_INTERVAL_MS', source.SCHEDULER_SWEEP_INTERVAL_MS, 30_000),
       enabled: parseBoolVar(source.SCHEDULER_ENABLED, true)
     })
   };
