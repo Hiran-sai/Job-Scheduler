@@ -4,9 +4,9 @@ Express + Prisma + PostgreSQL backend for the distributed job scheduling platfor
 [`api-contract.md`](./api-contract.md) is the single source of truth for the schema, routes and
 response envelopes; this service implements it exactly.
 
-**Status:** schema phase. Configuration, logging, the error/response contract, the
-worker/scheduler process shells and the full §1 database schema (migrated) are in place.
-No business routes yet.
+**Status:** auth + tenancy phase. Configuration, logging, the error/response contract, the
+§1 database schema (migrated), and the auth/organization/project modules (§2–§3) are in place.
+Queues, jobs, workers and the DLQ are next.
 
 ---
 
@@ -60,7 +60,7 @@ prisma/          Prisma schema and migrations
 src/
   config/        env.js (validated config), logger.js (winston), db.js (Prisma singleton)
   controllers/   HTTP handlers — thin, delegate to services
-  routes/        Express routers, mounted in app.js
+  routes/        index.js mounts every feature router under /api
   middlewares/   *.middleware.js — auth (JWT), validate (express-validator),
                  rateLimiter (authLimiter + apiLimiter), errorHandler, notFound, requestLogger
   services/      business logic and Prisma access
@@ -126,6 +126,17 @@ message). Console output is pretty in development, JSON in production; files lan
 ## Next phases
 
 1. ~~Prisma models mirroring api-contract.md §1, then the first migration.~~ Done — `20260819174553_init`.
-2. Auth (§2) — register/login/me controllers, validators and routes (JWT middleware is done).
-3. Projects, queues, jobs, executions, logs, workers, DLQ (§3–§8).
+2. ~~Auth (§2) and organizations/projects (§3).~~ Done.
+3. Queues (§4), jobs (§5), executions and logs (§6), workers (§7), DLQ (§8).
 4. Worker claim loop (§7) and retry/DLQ policy (§9); scheduler sweep (§12).
+
+### Access rules (chosen where the contract is silent)
+
+| Action | Requires |
+|---|---|
+| See an organization or its projects | membership in `organization_members` |
+| Read one project | project membership, or membership of its organization |
+| Update a project | project role `owner` or `admin` |
+| Delete a project | project role `owner` (deletion cascades queues and jobs) |
+
+An organization or project the caller cannot see answers 404, not 403, so ids cannot be probed.

@@ -18,7 +18,7 @@ const requestLogger = require('./middlewares/requestLogger.middleware');
 const { apiLimiter } = require('./middlewares/rateLimiter.middleware');
 const notFound = require('./middlewares/notFound.middleware');
 const errorHandler = require('./middlewares/errorHandler.middleware');
-const { success } = require('./utils/apiResponse');
+const routes = require('./routes');
 
 const app = express();
 
@@ -31,22 +31,7 @@ app.use(express.urlencoded({ extended: true }));
 app.use(requestLogger);
 
 app.use('/api', apiLimiter);
-
-/** Liveness probe. */
-app.get('/api/health', (_req, res) => {
-  res.json(
-    success({
-      status: 'ok',
-      service: 'job-scheduler-api',
-      environment: env.nodeEnv,
-      uptimeSeconds: Math.round(process.uptime()),
-      timestamp: new Date().toISOString()
-    })
-  );
-});
-
-// Feature routers mount here, e.g.:
-// app.use('/api/auth', require('./routes/auth.routes'));
+app.use('/api', routes);
 
 app.use(notFound);
 app.use(errorHandler);
