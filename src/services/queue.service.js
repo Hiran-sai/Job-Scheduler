@@ -12,6 +12,7 @@
 const { JobStatus } = require('@prisma/client');
 const prisma = require('../config/db');
 const ApiError = require('../utils/ApiError');
+const withRetry = require('../utils/withRetry');
 const projectService = require('./project.service');
 
 /** Every job status, used to zero-fill the stats `counts` object. */
@@ -148,10 +149,15 @@ async function countJobsByStatus(queueIds) {
 async function listQueuesForProject(userId, projectId, { skip, take, orderBy }) {
   await projectService.getProjectWithAccess(userId, projectId);
 
-  const [queues, total] = await Promise.all([
-    prisma.queue.findMany({ where: { projectId }, select: QUEUE_SELECT, skip, take, orderBy }),
-    prisma.queue.count({ where: { projectId } })
-  ]);
+  // Polled every 5s by the queues dashboard (§0).
+  const [queues, total] = await withRetry(
+    () =>
+      Promise.all([
+        prisma.queue.findMany({ where: { projectId }, select: QUEUE_SELECT, skip, take, orderBy }),
+        prisma.queue.count({ where: { projectId } })
+      ]),
+    { label: 'listQueuesForProject' }
+  );
 
   if (queues.length === 0) {
     return { queues, total };
@@ -253,20 +259,26 @@ async function getQueueStats(userId, queueId) {
   const oneHourAgo = new Date(now - 60 * 60 * 1000);
   const oneDayAgo = new Date(now - 24 * 60 * 60 * 1000);
 
-  const [counts, last1h, last24h, duration, workers] = await Promise.all([
-    countJobsByStatus([queueId]),
-    prisma.job.count({ where: { queueId, status: JobStatus.completed, completedAt: { gte: oneHourAgo } } }),
-    prisma.job.count({ where: { queueId, status: JobStatus.completed, completedAt: { gte: oneDayAgo } } }),
-    prisma.jobExecution.aggregate({
-      _avg: { durationMs: true },
-      where: { status: 'completed', job: { queueId } }
-    }),
-    prisma.job.findMany({
-      where: { queueId, status: { in: IN_FLIGHT_STATUSES }, currentWorkerId: { not: null } },
-      distinct: ['currentWorkerId'],
-      select: { currentWorkerId: true }
-    })
-  ]);
+  // The single most-polled endpoint in the app (§0), and the widest fan-out of
+  // queries per request, so it is the most exposed to a dropped connection.
+  const [counts, last1h, last24h, duration, workers] = await withRetry(
+    () =>
+      Promise.all([
+        countJobsByStatus([queueId]),
+        prisma.job.count({ where: { queueId, status: JobStatus.completed, completedAt: { gte: oneHourAgo } } }),
+        prisma.job.count({ where: { queueId, status: JobStatus.completed, completedAt: { gte: oneDayAgo } } }),
+        prisma.jobExecution.aggregate({
+          _avg: { durationMs: true },
+          where: { status: 'completed', job: { queueId } }
+        }),
+        prisma.job.findMany({
+          where: { queueId, status: { in: IN_FLIGHT_STATUSES }, currentWorkerId: { not: null } },
+          distinct: ['currentWorkerId'],
+          select: { currentWorkerId: true }
+        })
+      ]),
+    { label: 'getQueueStats' }
+  );
 
   const avgDurationMs = duration._avg.durationMs;
 

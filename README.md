@@ -3,10 +3,12 @@
 Express + Prisma + PostgreSQL backend for the distributed job scheduling platform.
 [`api-contract.md`](./api-contract.md) is the single source of truth for the schema, routes and
 response envelopes; this service implements it exactly.
+[`DESIGN-DECISIONS.md`](./DESIGN-DECISIONS.md) records the trade-offs the contract leaves open.
 
-**Status:** worker phase. The API (§2–§5), the §1 database schema, and the worker and scheduler
-processes (§7, §9, §12) all work end to end. Read-only endpoints for executions/logs (§6),
-workers (§7) and the DLQ (§8) are what remain.
+**Status:** the API (§2–§8), the §1 database schema, and the worker and scheduler processes
+(§7, §9, §12) all work end to end. The backend is feature-complete against the contract apart
+from §7's worker *write* endpoints (`register`, `heartbeat`, `shutdown`, `internal/claim`), which
+the worker process does not need — it writes those rows directly through Prisma.
 
 ---
 
@@ -114,6 +116,21 @@ message). Console output is pretty in development, JSON in production; files lan
 
 **Style** — camelCase, small single-purpose functions, JSDoc on every exported function.
 
+**Transient database errors** — `src/utils/withRetry.js` retries a read twice (100ms, 300ms) when
+the connection drops under it: Prisma `P1017`/`P2024`, or `ECONNRESET`/`57P01`. Neon recycles idle
+pooled connections, which would otherwise surface as a 500 during the frontend's 5s polling.
+Everything else — validation, not-found, unique violations — is rethrown on the first failure.
+Applied to the polled read paths only (`GET /api/jobs`, `GET /api/projects/:projectId/queues`,
+`GET /api/queues/:id/stats`, `GET /api/workers`); never to writes, since the wrapper cannot know
+whether a write landed before the connection dropped.
+
+**Worker visibility** — `GET /api/workers` shows a worker when it serves at least one queue in a
+project the caller can see, via `worker_queues`. **Always set `WORKER_QUEUE_IDS` explicitly**: a
+worker started without it registers no queue links and is invisible to every dashboard. Each row
+carries a computed `heartbeatAgeMs` and `isStale` (no heartbeat for 3 intervals); render worker
+health from `isStale`, not from `status`, because a worker killed with SIGKILL never writes
+`offline` and its stored status stays `busy` forever.
+
 ## Version notes
 
 - **Express 5.** Route-path syntax differs from Express 4 (no bare `*` wildcards, no `:param?`);
@@ -128,7 +145,19 @@ message). Console output is pretty in development, JSON in production; files lan
 1. ~~Prisma models mirroring api-contract.md §1, then the first migration.~~ Done — `20260819174553_init`.
 2. ~~Auth (§2) and organizations/projects (§3).~~ Done.
 3. ~~Queues (§4) and jobs (§5).~~ Done. Next: executions and logs (§6), workers (§7), DLQ (§8).
-4. ~~Worker claim loop (§7), retry/DLQ policy (§9), scheduler sweep (§12).~~ Done.
+4. ~~Worker claim loop (§7), retry/DLQ policy (§9), scheduler sweep (§12), dead letter queue (§8).~~ Done.
+5. ~~Executions and logs endpoints (§6), read-only worker endpoints (§7).~~ Done.
+
+### Pagination
+
+Every list endpoint returns the §0 `meta` block (`page`, `limit`, `total`, `totalPages`); every
+single-resource endpoint omits it. `GET /api/organizations` is paginated too, though §3 does not
+mark it as such, so the frontend can treat all lists identically. Default page size is
+`PAGINATION_DEFAULT_LIMIT` (20), capped at `PAGINATION_MAX_LIMIT` (100).
+
+Default sorts are index-friendly and newest-first: `/jobs/:id/executions` by `attempt_number` desc
+and `/jobs/:id/logs` by `timestamp` desc, both filtered on the indexed `job_id` (§1);
+`/queues/:queueId/dlq` by `failed_at` desc.
 
 ## Running the system
 
@@ -175,5 +204,7 @@ sweep they would never run, because the §7 claim query only reads `queued` and 
 | Create/modify/delete a queue | a `project_members` row for that project — organization membership is not enough |
 | Read jobs (incl. the cross-queue explorer) | same as reading their project; the explorer filters to visible projects |
 | Create/retry/cancel/delete a job | a `project_members` row for that project |
+| Read a queue's dead letter queue | same as reading its project |
+| Requeue from the dead letter queue | a `project_members` row for that project |
 
 An organization or project the caller cannot see answers 404, not 403, so ids cannot be probed.

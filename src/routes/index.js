@@ -31,7 +31,7 @@ router.use('/organizations', require('./organization.routes'));
 router.use('/projects', require('./project.routes'));
 router.use('/queues', require('./queue.routes'));
 router.use('/jobs', require('./job.routes'));
-
-// Workers and DLQ routers mount here in later phases.
+router.use('/dlq', require('./dlq.routes'));
+router.use('/workers', require('./worker.routes'));
 
 module.exports = router;

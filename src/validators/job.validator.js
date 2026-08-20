@@ -100,11 +100,27 @@ const listQueueJobsValidator = [
 /** Any route carrying a job `:id`. */
 const jobIdParamValidator = [param('id').isUUID().withMessage('id must be a UUID')];
 
+/** Log levels from the `LogLevel` enum (§1). */
+const LOG_LEVELS = ['info', 'warn', 'error'];
+
+/** `GET /api/jobs/:id/executions`. */
+const listExecutionsValidator = [...jobIdParamValidator];
+
+/** `GET /api/jobs/:id/logs` — `?executionId=&level=` (§6). */
+const listLogsValidator = [
+  ...jobIdParamValidator,
+  query('executionId').optional().isUUID().withMessage('executionId must be a UUID'),
+  query('level').optional().isIn(LOG_LEVELS).withMessage(`level must be one of: ${LOG_LEVELS.join(', ')}`)
+];
+
 module.exports = {
   createJobValidator,
   listJobsValidator,
   listQueueJobsValidator,
+  listExecutionsValidator,
+  listLogsValidator,
   jobIdParamValidator,
   JOB_TYPES,
-  JOB_STATUSES
+  JOB_STATUSES,
+  LOG_LEVELS
 };

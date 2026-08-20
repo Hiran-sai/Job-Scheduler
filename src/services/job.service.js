@@ -20,6 +20,7 @@ const { CronExpressionParser } = require('cron-parser');
 const { JobStatus, JobType } = require('@prisma/client');
 const prisma = require('../config/db');
 const ApiError = require('../utils/ApiError');
+const withRetry = require('../utils/withRetry');
 const projectService = require('./project.service');
 
 /** Statuses a job may be cancelled from (§5). */
@@ -65,6 +66,16 @@ const EXECUTION_SELECT = Object.freeze({
   durationMs: true,
   error: true,
   result: true
+});
+
+/** Log fields returned to clients (§6). */
+const LOG_SELECT = Object.freeze({
+  id: true,
+  jobId: true,
+  executionId: true,
+  level: true,
+  message: true,
+  timestamp: true
 });
 
 /** Scheduled-job (recurring template) fields returned to clients. */
@@ -335,10 +346,16 @@ function buildJobFilter(userId, { status, type, queueId, projectId, from, to }) 
 async function listJobs(userId, filters, { skip, take, orderBy }) {
   const where = buildJobFilter(userId, filters);
 
-  const [jobs, total] = await Promise.all([
-    prisma.job.findMany({ where, select: JOB_SELECT, skip, take, orderBy }),
-    prisma.job.count({ where })
-  ]);
+  // Polled every 5s by the job explorer (§0), so a recycled pooled connection
+  // must not surface as a 500.
+  const [jobs, total] = await withRetry(
+    () =>
+      Promise.all([
+        prisma.job.findMany({ where, select: JOB_SELECT, skip, take, orderBy }),
+        prisma.job.count({ where })
+      ]),
+    { label: 'listJobs' }
+  );
 
   return { jobs, total };
 }
@@ -404,6 +421,58 @@ async function getJobById(userId, jobId) {
   });
 
   return { ...job, latestExecution: latestExecution ?? null };
+}
+
+/**
+ * Lists a job's attempts — `GET /api/jobs/:id/executions` (§6).
+ *
+ * Filtered by `job_id`, which is indexed (§1), and ordered newest attempt first
+ * by default.
+ *
+ * @param {string} userId - The requesting user.
+ * @param {string} jobId - Job whose history is being read.
+ * @param {{skip: number, take: number, orderBy: object}} options - Pagination and sort.
+ * @returns {Promise<{executions: object[], total: number}>} Page of attempts and total count.
+ */
+async function listExecutions(userId, jobId, { skip, take, orderBy }) {
+  await loadAuthorizedJob(userId, jobId);
+
+  const where = { jobId };
+
+  const [executions, total] = await Promise.all([
+    prisma.jobExecution.findMany({ where, select: EXECUTION_SELECT, skip, take, orderBy }),
+    prisma.jobExecution.count({ where })
+  ]);
+
+  return { executions, total };
+}
+
+/**
+ * Lists a job's log lines — `GET /api/jobs/:id/logs` (§6).
+ *
+ * Supports `?executionId=` and `?level=`; ordered newest first by default.
+ *
+ * @param {string} userId - The requesting user.
+ * @param {string} jobId - Job whose logs are being read.
+ * @param {{executionId?: string, level?: string}} filters - Optional narrowing.
+ * @param {{skip: number, take: number, orderBy: object}} options - Pagination and sort.
+ * @returns {Promise<{logs: object[], total: number}>} Page of log lines and total count.
+ */
+async function listLogs(userId, jobId, { executionId, level }, { skip, take, orderBy }) {
+  await loadAuthorizedJob(userId, jobId);
+
+  const where = {
+    jobId,
+    ...(executionId ? { executionId } : {}),
+    ...(level ? { level } : {})
+  };
+
+  const [logs, total] = await Promise.all([
+    prisma.jobLog.findMany({ where, select: LOG_SELECT, skip, take, orderBy }),
+    prisma.jobLog.count({ where })
+  ]);
+
+  return { logs, total };
 }
 
 /**
@@ -504,6 +573,8 @@ module.exports = {
   listJobs,
   listJobsForQueue,
   getJobById,
+  listExecutions,
+  listLogs,
   retryJob,
   cancelJob,
   deleteJob,

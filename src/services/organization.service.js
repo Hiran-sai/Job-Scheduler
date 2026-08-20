@@ -43,17 +43,29 @@ async function createOrganization(userId, { name }) {
 /**
  * Lists the organizations a user belongs to, newest membership first.
  *
+ * Paginated like every other list endpoint, so the response carries the §0
+ * `meta` block even though §3 does not mark this one as paginated.
+ *
  * @param {string} userId - The requesting user.
- * @returns {Promise<object[]>} Organizations, each annotated with the user's role.
+ * @param {{skip: number, take: number}} options - Pagination window.
+ * @returns {Promise<{organizations: object[], total: number}>} Page of
+ *   organizations (each annotated with the user's role) and the total count.
  */
-async function listOrganizationsForUser(userId) {
-  const memberships = await prisma.organizationMember.findMany({
-    where: { userId },
-    select: { role: true, organization: { select: ORGANIZATION_SELECT } },
-    orderBy: { createdAt: 'desc' }
-  });
+async function listOrganizationsForUser(userId, { skip, take }) {
+  const where = { userId };
 
-  return memberships.map(({ organization, role }) => ({ ...organization, role }));
+  const [memberships, total] = await Promise.all([
+    prisma.organizationMember.findMany({
+      where,
+      select: { role: true, organization: { select: ORGANIZATION_SELECT } },
+      orderBy: { createdAt: 'desc' },
+      skip,
+      take
+    }),
+    prisma.organizationMember.count({ where })
+  ]);
+
+  return { organizations: memberships.map(({ organization, role }) => ({ ...organization, role })), total };
 }
 
 /**

@@ -74,6 +74,41 @@ const getById = asyncHandler(async (req, res) => {
   sendSuccess(res, 200, job);
 });
 
+/** Fields a client may sort executions by; newest attempt first by default. */
+const EXECUTION_SORT_FIELDS = ['attemptNumber', 'startedAt', 'finishedAt', 'durationMs'];
+
+/** Fields a client may sort logs by; newest line first by default. */
+const LOG_SORT_FIELDS = ['timestamp', 'level'];
+
+/** `GET /api/jobs/:id/executions` → 200, paginated, newest attempt first. */
+const listExecutions = asyncHandler(async (req, res) => {
+  const pagination = parsePagination(req.query);
+  const orderBy = parseSort(req.query.sort, EXECUTION_SORT_FIELDS, { attemptNumber: 'desc' });
+
+  const { executions, total } = await jobService.listExecutions(req.user.id, req.params.id, {
+    skip: pagination.skip,
+    take: pagination.take,
+    orderBy
+  });
+
+  sendSuccess(res, 200, executions, buildMeta(total, pagination.page, pagination.limit));
+});
+
+/** `GET /api/jobs/:id/logs` → 200, paginated, newest first, `?executionId=&level=`. */
+const listLogs = asyncHandler(async (req, res) => {
+  const pagination = parsePagination(req.query);
+  const orderBy = parseSort(req.query.sort, LOG_SORT_FIELDS, { timestamp: 'desc' });
+
+  const { logs, total } = await jobService.listLogs(
+    req.user.id,
+    req.params.id,
+    { executionId: req.query.executionId, level: req.query.level },
+    { skip: pagination.skip, take: pagination.take, orderBy }
+  );
+
+  sendSuccess(res, 200, logs, buildMeta(total, pagination.page, pagination.limit));
+});
+
 /** `POST /api/jobs/:id/retry` → 200. */
 const retry = asyncHandler(async (req, res) => {
   const job = await jobService.retryJob(req.user.id, req.params.id);
@@ -92,4 +127,4 @@ const remove = asyncHandler(async (req, res) => {
   sendSuccess(res, 200, { id: req.params.id, deleted: true });
 });
 
-module.exports = { create, listByQueue, list, getById, retry, cancel, remove };
+module.exports = { create, listByQueue, list, getById, listExecutions, listLogs, retry, cancel, remove };

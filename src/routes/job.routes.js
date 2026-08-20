@@ -9,7 +9,12 @@
 const express = require('express');
 
 const jobController = require('../controllers/job.controller');
-const { listJobsValidator, jobIdParamValidator } = require('../validators/job.validator');
+const {
+  listJobsValidator,
+  listExecutionsValidator,
+  listLogsValidator,
+  jobIdParamValidator
+} = require('../validators/job.validator');
 const validate = require('../middlewares/validate.middleware');
 const authenticate = require('../middlewares/auth.middleware');
 
@@ -19,6 +24,10 @@ router.use(authenticate);
 
 router.get('/', listJobsValidator, validate, jobController.list);
 router.get('/:id', jobIdParamValidator, validate, jobController.getById);
+
+// Executions and logs (§6).
+router.get('/:id/executions', listExecutionsValidator, validate, jobController.listExecutions);
+router.get('/:id/logs', listLogsValidator, validate, jobController.listLogs);
 router.delete('/:id', jobIdParamValidator, validate, jobController.remove);
 
 router.post('/:id/retry', jobIdParamValidator, validate, jobController.retry);
